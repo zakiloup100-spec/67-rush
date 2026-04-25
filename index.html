@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Emoji Sumo Online</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+body{margin:0;background:#111;color:white;font-family:Arial;text-align:center}
+#menu{padding:20px}
+canvas{background:#222;border:4px solid white;margin-top:10px}
+button,input,select{font-size:20px;padding:10px;margin:5px;border-radius:10px;border:0}
+button{cursor:pointer;background:#00ff99}
+</style>
+</head>
+<body>
+
+<div id="menu">
+  <h1>⚔️ EMOJI SUMO ONLINE ⚔️</h1>
+
+  <p>Choisis ton avatar:</p>
+  <select id="avatar">
+    <option>😤</option>
+    <option>🐺</option>
+    <option>👑</option>
+    <option>💀</option>
+    <option>🦊</option>
+    <option>🐸</option>
+    <option>🤖</option>
+    <option>🔥</option>
+    <option>🐉</option>
+    <option>🧙</option>
+  </select>
+
+  <br><br>
+  <button onclick="hostGame()">HOST</button>
+  <br>
+  <input id="joinCode" placeholder="Code du host">
+  <button onclick="joinGame()">JOIN</button>
+  <p id="code"></p>
+</div>
+
+<p>WASD ou flèches. Pousse ton ami hors du cercle.</p>
+<p>Bonus: ⚡ vitesse | 🛡️ lourd | 💥 push | 🧊 freeze | 🌀 dash | 👻 ghost | 🧲 aimant | 💊 centre</p>
+
+<canvas id="game" width="700" height="500"></canvas>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+let peer, conn, isHost=false, keys={};
+let bonuses=[];
+let frame=0;
+
+let arena = {x:350,y:250,r:210,min:85};
+
+let p1 = makePlayer(300,250,"cyan","😤");
+let p2 = makePlayer(400,250,"red","😈");
+
+function makePlayer(x,y,color,emoji){
+  return {
+    x,y,vx:0,vy:0,r:24,color,emoji,
+    score:0,
+    speed:0.45,
+    heavy:1,
+    push:0,
+    speedTime:0,
+    heavyTime:0,
+    pushTime:0,
+    freezeTime:0,
+    ghostTime:0,
+    magnetTime:0
+  };
+}
+
+document.addEventListener("keydown", e => keys[e.key.toLowerCase()] = true);
+document.addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+
+function hostGame(){
+  isHost=true;
+  p1.emoji=document.getElementById("avatar").value;
+  peer=new Peer();
+
+  peer.on("open", id=>{
+    document.getElementById("code").innerHTML="Code à envoyer: <b>"+id+"</b>";
+  });
+
+  peer.on("connection", c=>{
+    conn=c;
+    conn.on("open",()=>document.getElementById("menu").style.display="none");
+    conn.on("data", data=>{
+      if(data.type==="input") {
+        p2.input=data.keys;
+        p2.emoji=data.emoji;
+      }
+    });
+  });
+}
+
+function joinGame(){
+  const code=document.getElementById("joinCode").value.trim();
+  p2.emoji=document.getElementById("avatar").value;
+  peer=new Peer();
+
+  peer.on("open",()=>{
+    conn=peer.connect(code);
+    conn.on("open",()=>document.getElementById("menu").style.display="none");
+    conn.on("data", data=>{
+      if(data.type==="state"){
+        p1=data.p1;
+        p2=data.p2;
+        arena=data.arena;
+        bonuses=data.bonuses;
+      }
+    });
+  });
+}
+
+function movePlayer(p,input){
+  if(p.freezeTime>0){
+    p.freezeTime--;
+    p.vx*=0.8;
+    p.vy*=0.8;
+    p.x+=p.vx;
+    p.y+=p.vy;
+    return;
+  }
+
+  let ax=0,ay=0;
+  if(input["w"]||input["arrowup"]) ay-=p.speed;
+  if(input["s"]||input["arrowdown"]) ay+=p.speed;
+  if(input["a"]||input["arrowleft"]) ax-=p.speed;
+  if(input["d"]||input["arrowright"]) ax+=p.speed;
+
+  p.vx+=ax;
+  p.vy+=ay;
+  p.vx*=0.88;
+  p.vy*=0.88;
+  p.x+=p.vx;
+  p.y+=p.vy;
+
+  if(p.speedTime>0){p.speedTime--; if(p.speedTime===0)p.speed=0.45;}
+  if(p.heavyTime>0){p.heavyTime--; if(p.heavyTime===0)p.heavy=1;}
+  if(p.pushTime>0){p.pushTime--; if(p.pushTime===0)p.push=0;}
+  if(p.ghostTime>0)p.ghostTime--;
+  if(p.magnetTime>0)p.magnetTime--;
+}
+
+function collide(){
+  if(p1.ghostTime>0 || p2.ghostTime>0) return;
+
+  let dx=p2.x-p1.x, dy=p2.y-p1.y;
+  let dist=Math.sqrt(dx*dx+dy*dy);
+  let min=p1.r+p2.r;
+
+  if(dist<min && dist>0){
+    let nx=dx/dist, ny=dy/dist;
+    let pushAmount=(min-dist)/2;
+
+    p1.x-=nx*pushAmount;
+    p1.y-=ny*pushAmount;
+    p2.x+=nx*pushAmount;
+    p2.y+=ny*pushAmount;
+
+    let force=0.65+p1.push+p2.push;
+
+    p1.vx-=nx*force/p1.heavy;
+    p1.vy-=ny*force/p1.heavy;
+    p2.vx+=nx*force/p2.heavy;
+    p2.vy+=ny*force/p2.heavy;
+  }
+}
+
+function spawnBonus(){
+  const types=["⚡","🛡️","💥","🧊","🌀","👻","🧲","💊"];
+  const angle=Math.random()*Math.PI*2;
+  const dist=Math.random()*(arena.r-40);
+
+  bonuses.push({
+    x:arena.x+Math.cos(angle)*dist,
+    y:arena.y+Math.sin(angle)*dist,
+    type:types[Math.floor(Math.random()*types.length)],
+    r:18
+  });
+}
+
+function checkBonus(p){
+  for(let i=bonuses.length-1;i>=0;i--){
+    let b=bonuses[i];
+    let dx=p.x-b.x, dy=p.y-b.y;
+
+    if(Math.sqrt(dx*dx+dy*dy)<p.r+b.r){
+      if(b.type==="⚡"){p.speed=0.75;p.speedTime=360;}
+      if(b.type==="🛡️"){p.heavy=2.2;p.heavyTime=420;}
+      if(b.type==="💥"){p.push=1.1;p.pushTime=240;}
+
+      if(b.type==="🧊"){
+        let other = (p===p1)?p2:p1;
+        other.freezeTime=120;
+      }
+
+      if(b.type==="🌀"){
+        let dx=p.x-arena.x;
+        let dy=p.y-arena.y;
+        let len=Math.sqrt(dx*dx+dy*dy) || 1;
+        p.vx+=(dx/len)*8;
+        p.vy+=(dy/len)*8;
+      }
+
+      if(b.type==="👻"){
+        p.ghostTime=240;
+      }
+
+      if(b.type==="🧲"){
+        p.magnetTime=300;
+      }
+
+      if(b.type==="💊"){
+        p.x=arena.x;
+        p.y=arena.y;
+        p.vx=0;
+        p.vy=0;
+      }
+
+      bonuses.splice(i,1);
+    }
+  }
+}
+
+function applyMagnet(){
+  if(p1.magnetTime>0){
+    let dx=p1.x-p2.x;
+    let dy=p1.y-p2.y;
+    p2.vx+=dx*0.01;
+    p2.vy+=dy*0.01;
+  }
+
+  if(p2.magnetTime>0){
+    let dx=p2.x-p1.x;
+    let dy=p2.y-p1.y;
+    p1.vx+=dx*0.01;
+    p1.vy+=dy*0.01;
+  }
+}
+
+function outside(p){
+  let dx=p.x-arena.x, dy=p.y-arena.y;
+  return Math.sqrt(dx*dx+dy*dy)>arena.r;
+}
+
+function resetRound(){
+  arena.r=210;
+  bonuses=[];
+
+  p1.x=300;p1.y=250;p1.vx=0;p1.vy=0;
+  p2.x=400;p2.y=250;p2.vx=0;p2.vy=0;
+
+  p1.speed=0.45;p1.heavy=1;p1.push=0;
+  p2.speed=0.45;p2.heavy=1;p2.push=0;
+
+  p1.speedTime=0;p1.heavyTime=0;p1.pushTime=0;p1.freezeTime=0;p1.ghostTime=0;p1.magnetTime=0;
+  p2.speedTime=0;p2.heavyTime=0;p2.pushTime=0;p2.freezeTime=0;p2.ghostTime=0;p2.magnetTime=0;
+}
+
+function update(){
+  frame++;
+
+  if(isHost){
+    movePlayer(p1,keys);
+    movePlayer(p2,p2.input||{});
+
+    applyMagnet();
+
+    if(frame%150===0 && bonuses.length<6) spawnBonus();
+    if(frame%18===0 && arena.r>arena.min) arena.r-=1;
+
+    checkBonus(p1);
+    checkBonus(p2);
+    collide();
+
+    if(outside(p1)){p2.score++;resetRound();}
+    if(outside(p2)){p1.score++;resetRound();}
+
+    if(conn&&conn.open){
+      conn.send({type:"state",p1,p2,arena,bonuses});
+    }
+  } else {
+    if(conn&&conn.open){
+      conn.send({
+        type:"input",
+        keys,
+        emoji:document.getElementById("avatar").value
+      });
+    }
+  }
+
+  draw();
+  requestAnimationFrame(update);
+}
+
+function draw(){
+  ctx.clearRect(0,0,700,500);
+
+  ctx.beginPath();
+  ctx.arc(arena.x,arena.y,arena.r,0,Math.PI*2);
+  ctx.strokeStyle="white";
+  ctx.lineWidth=5;
+  ctx.stroke();
+
+  bonuses.forEach(b=>{
+    ctx.font="30px Arial";
+    ctx.fillText(b.type,b.x-15,b.y+10);
+  });
+
+  drawPlayer(p1);
+  drawPlayer(p2);
+
+  ctx.fillStyle="white";
+  ctx.font="25px Arial";
+  ctx.fillText("Bleu: "+p1.score,40,40);
+  ctx.fillText("Rouge: "+p2.score,520,40);
+  ctx.fillText("Arène: "+Math.round(arena.r),285,40);
+}
+
+function drawPlayer(p){
+  if(p.ghostTime>0) ctx.globalAlpha=0.45;
+
+  ctx.beginPath();
+  ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+  ctx.fillStyle=p.color;
+  ctx.fill();
+
+  ctx.globalAlpha=1;
+
+  ctx.font="29px Arial";
+  ctx.fillText(p.emoji,p.x-15,p.y+10);
+
+  if(p.freezeTime>0){
+    ctx.font="18px Arial";
+    ctx.fillText("🧊",p.x-8,p.y-28);
+  }
+}
+
+update();
+</script>
+
+</body>
+</html>
